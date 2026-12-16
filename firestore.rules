@@ -1,0 +1,41 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isTeacher() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher';
+    }
+    function quiz(id) { return get(/databases/$(database)/documents/quizzes/$(id)).data; }
+
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isTeacher());
+      // anyone can only create their OWN profile and only as a student
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.role == 'student'
+        && request.resource.data.keys().hasOnly(['username','email','role']);
+    }
+    match /quizzes/{id} {
+      allow read: if signedIn();
+      allow write: if isTeacher();
+      match /content/{docId} {
+        allow write: if isTeacher();
+        // questions visible once quiz starts; answer key only after it ends
+        allow read: if isTeacher()
+          || (docId == 'questions' && request.time >= quiz(id).startTime)
+          || (docId == 'keys' && request.time >= quiz(id).endTime);
+      }
+      match /submissions/{uid} {
+        allow create: if signedIn() && request.auth.uid == uid
+          && request.resource.data.uid == uid
+          && request.resource.data.keys().hasOnly(['uid','username','answers','timeTaken','submittedAt'])
+          && request.time >= quiz(id).startTime
+          && request.time <= quiz(id).endTime + duration.time(0,2,0,0);
+        allow read: if isTeacher() || request.auth.uid == uid
+          || (signedIn() && request.time >= quiz(id).endTime);
+        allow delete: if isTeacher();
+      }
+    }
+  }
+}
