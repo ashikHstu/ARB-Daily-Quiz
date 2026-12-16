@@ -13,16 +13,19 @@ const errText = e => ({'auth/invalid-credential':'Wrong email or password','auth
 const safe = fn => async (...a) => { try { return await fn(...a); } catch (e) { console.error(e); toast(errText(e)); } };
 let user = null, profile = null, registering = false, timer = null;
 const show = html => { clearInterval(timer); window.onbeforeunload = null; root.innerHTML = html; window.scrollTo(0, 0); };
-const bar = () => { $('#bar').innerHTML = user ? `<span>👤 ${esc(profile?.username || '')}${profile?.role === 'teacher' ? ' <span class="tag live">Teacher</span>' : ''}</span><button class="btn ghost sm" id="out">Logout</button>` : ''; if (user) $('#out').onclick = () => signOut(auth); };
+const bar = () => { $('#bar').innerHTML = user ? `<span>👤 ${esc(profile?.name || profile?.username || '')}${profile?.roll ? ' · ' + esc(profile.roll) : ''}${profile?.role === 'teacher' ? ' · Teacher' : ''}</span><button class="btn ghost sm" id="out">Logout</button>` : ''; if (user) $('#out').onclick = () => signOut(auth); };
+// seeded shuffle: every student gets a different, but stable, question order
+const rng = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return () => { h += 0x6D2B79F5; let t = Math.imul(h ^ h >>> 15, 1 | h); t ^= t + Math.imul(t ^ t >>> 7, 61 | t); return ((t ^ t >>> 14) >>> 0) / 4294967296; }; };
+const order = (n, seed) => { const r = rng(seed), a = [...Array(n).keys()]; for (let i = n - 1; i > 0; i--) { const j = r() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
 /* ---------- Auth ---------- */
 function authScreen(mode = 'login') {
   const L = mode === 'login';
-  show(`<div class="card narrow"><h2>${L ? 'Login' : 'Student Registration'}</h2><form id="f">
-    ${L ? '' : '<label>Username<input name="username" required minlength="3" maxlength="30"></label>'}
+  show(`<div class="card narrow"><div class="hero">${L ? '👋' : '🎓'}</div><h2 class="center">${L ? 'Welcome back' : 'Student Registration'}</h2><form id="f">
+    ${L ? '' : '<label>Full name<input name="name" required maxlength="60"></label><label>Roll<input name="roll" required maxlength="20"></label>'}
     <label>Email<input name="email" type="email" required></label>
     <label>Password<input name="password" type="password" required minlength="6"></label>
-    <button class="btn" style="width:100%">${L ? 'Login' : 'Register'}</button></form>
+    <button class="btn w">${L ? 'Login' : 'Register'}</button></form>
     <p class="muted center">${L ? 'New student? <a href="#" id="sw">Register</a>' : 'Already registered? <a href="#" id="sw">Login</a>'}</p></div>`);
   $('#sw').onclick = e => { e.preventDefault(); authScreen(L ? 'register' : 'login'); };
   $('#f').onsubmit = async e => {
@@ -32,24 +35,31 @@ function authScreen(mode = 'login') {
       else {
         registering = true;
         const c = await createUserWithEmailAndPassword(auth, d.email, d.password);
-        await setDoc(doc(db, 'users', c.user.uid), { username: d.username.trim(), email: d.email, role: 'student' });
+        await setDoc(doc(db, 'users', c.user.uid), { name: d.name.trim(), roll: d.roll.trim(), email: d.email, role: 'student' });
         registering = false; route(c.user);
       }
     } catch (err) { registering = false; toast(errText(err)); b.disabled = false; }
   };
 }
+function profileScreen() {
+  show(`<div class="card narrow"><div class="hero">📝</div><h2 class="center">Complete your profile</h2><form id="f"><label>Full name<input name="name" required maxlength="60" value="${esc(profile.name || '')}"></label><label>Roll<input name="roll" required maxlength="20"></label><button class="btn w">Save</button></form></div>`);
+  $('#f').onsubmit = safe(async e => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); await setDoc(doc(db, 'users', user.uid), { name: d.name.trim(), roll: d.roll.trim(), email: user.email, role: 'student' }); route(user); });
+}
 const route = safe(async u => {
   user = u;
   if (!u) { profile = null; bar(); return authScreen(); }
-  let s = await getDoc(doc(db, 'users', u.uid)), p = s.exists() && s.data();
-  if (!p) { p = { username: (u.email || 'student').split('@')[0], email: u.email, role: 'student' }; await setDoc(doc(db, 'users', u.uid), p); }
-  profile = p; bar(); p.role === 'teacher' ? dashboard() : studentHome();
+  const s = await getDoc(doc(db, 'users', u.uid));
+  profile = s.exists() ? s.data() : { name: (u.email || '').split('@')[0], email: u.email, role: 'student' };
+  if (!s.exists()) await setDoc(doc(db, 'users', u.uid), profile);
+  bar();
+  if (profile.role === 'teacher') return dashboard();
+  profile.roll ? studentHome() : profileScreen();
 });
 onAuthStateChanged(auth, u => { if (!registering) route(u); });
 
 /* ---------- Student ---------- */
 function studentHome() {
-  show(`<div class="card narrow"><h2>Join a quiz</h2><form id="f"><label>Quiz code<input name="code" required maxlength="10" autocomplete="off" style="text-transform:uppercase" placeholder="e.g. K7M2QX"></label><button class="btn" style="width:100%">Join</button></form></div>`);
+  show(`<div class="card narrow"><div class="hero">🎯</div><h2 class="center">Join a quiz</h2><form id="f"><label>Quiz code<input name="code" required maxlength="10" autocomplete="off" style="text-transform:uppercase;text-align:center;font-size:1.3rem;letter-spacing:3px" placeholder="K7M2QX"></label><button class="btn w">Join</button></form></div>`);
   $('#f').onsubmit = safe(async e => {
     e.preventDefault(); const code = new FormData(e.target).get('code').trim().toUpperCase();
     const r = await getDocs(query(collection(db, 'quizzes'), where('code', '==', code)));
@@ -57,44 +67,54 @@ function studentHome() {
     openQuiz({ id: r.docs[0].id, ...r.docs[0].data() });
   });
 }
-const info = q => `<h2>${esc(q.title)}</h2><p class="muted">Starts: ${fmt(q.startTime.toMillis())}<br>Ends: ${fmt(q.endTime.toMillis())}${q.duration ? `<br>Time limit: ${q.duration} min` : ''}<br>${q.negative ? `Negative marking: −${q.penalty} per wrong answer` : 'No negative marking'}</p>`;
+const info = q => `<h2>${esc(q.title)}</h2><p class="muted">Starts: ${fmt(q.startTime.toMillis())}<br>Ends: ${fmt(q.endTime.toMillis())}<br>⏱ ${q.qTime || 45}s per question · one question at a time<br>${q.negative ? `Negative marking: −${q.penalty} per wrong answer` : 'No negative marking'}</p>`;
 const openQuiz = safe(async q => {
   const s = q.startTime.toMillis(), e = q.endTime.toMillis(), now = Date.now();
   if (now >= e) return standings(q, studentHome);
   const sub = await getDoc(doc(db, 'quizzes', q.id, 'submissions', user.uid));
-  if (sub.exists()) return show(`<div class="card narrow center"><h2>✅ Already submitted</h2><p>${esc(q.title)} standings will be available after ${fmt(e)}.</p><button class="btn" id="h">Home</button></div>`), $('#h').onclick = studentHome;
+  if (sub.exists()) { show(`<div class="card narrow center"><div class="hero">✅</div><h2>Already submitted</h2><p>${esc(q.title)} standings will be available after ${fmt(e)}.</p><button class="btn" id="h">Home</button></div>`); return $('#h').onclick = studentHome; }
   if (now < s) {
     show(`<div class="card narrow center">${info(q)}<p>Starts in</p><p class="big" id="cd">${clock(s - now)}</p><button class="btn ghost" id="h">Back</button></div>`);
     $('#h').onclick = studentHome;
     timer = setInterval(() => { const l = s - Date.now(); if (l <= 0) { clearInterval(timer); openQuiz(q); } else $('#cd').textContent = clock(l); }, 500);
     return;
   }
-  show(`<div class="card narrow center">${info(q)}<p class="muted">Once you start, the timer runs even if you leave the page.</p><button class="btn" id="go">Start quiz</button> <button class="btn ghost" id="h">Back</button></div>`);
+  show(`<div class="card narrow center">${info(q)}<p class="muted">You can't go back to a question, and the timer keeps running if you leave the page.</p><button class="btn" id="go">Start quiz</button> <button class="btn ghost" id="h">Back</button></div>`);
   $('#h').onclick = studentHome; $('#go').onclick = () => startQuiz(q);
 });
 const startQuiz = safe(async q => {
-  const qs = (await getDoc(doc(db, 'quizzes', q.id, 'content', 'questions'))).data()?.list || [];
-  if (!qs.length) return toast('This quiz has no questions yet');
-  const k = 't0_' + q.id + user.uid, t0 = +localStorage.getItem(k) || Date.now(); localStorage.setItem(k, t0);
-  const deadline = Math.min(q.duration ? t0 + q.duration * 60000 : Infinity, q.endTime.toMillis());
-  show(`<div class="sticky"><b>${esc(q.title)}</b><span class="time" id="tm"></span></div><form id="qf">${qs.map((x, i) => `<div class="card"><p><b>${i + 1}.</b> ${esc(x.text)} <small class="muted">(${x.marks} mark${x.marks == 1 ? '' : 's'})</small></p>${x.options.map((o, j) => `<label class="opt"><input type="radio" name="q${i}" value="${j}"><span>${esc(o)}</span></label>`).join('')}<a href="#" class="clr" data-i="${i}">Clear answer</a></div>`).join('')}<button class="btn" style="width:100%">Submit answers</button></form>`);
-  let done = false;
-  const submit = async () => {
-    if (done) return; done = true; clearInterval(timer);
-    const fd = new FormData($('#qf')), answers = qs.map((_, i) => fd.has('q' + i) ? +fd.get('q' + i) : -1);
+  const qs = (await getDoc(doc(db, 'quizzes', q.id, 'content', 'questions'))).data()?.list || [], n = qs.length;
+  if (!n) return toast('This quiz has no questions yet');
+  const T = (q.qTime || 45) * 1000, e = q.endTime.toMillis(), k = `st_${q.id}_${user.uid}`, ord = order(n, user.uid + q.id);
+  let S = JSON.parse(localStorage.getItem(k) || 'null') || { idx: 0, t0: Date.now(), qEnd: Date.now() + T, ans: {} }, done = false;
+  const save = () => localStorage.setItem(k, JSON.stringify(S));
+  while (S.idx < n && Date.now() >= S.qEnd) { S.idx++; S.qEnd += T; }   // time passed while away
+  const finish = async () => {
+    if (done) return; done = true; clearInterval(timer); window.onbeforeunload = null;
     try {
-      await setDoc(doc(db, 'quizzes', q.id, 'submissions', user.uid), { uid: user.uid, username: profile.username, answers, timeTaken: Math.min(Date.now(), deadline) - t0, submittedAt: serverTimestamp() });
-    } catch (e) { done = false; toast(errText(e)); timer = setInterval(tick, 500); return; }
-    window.onbeforeunload = null; localStorage.removeItem(k);
-    show(`<div class="card narrow center"><h2>✅ Submitted</h2><p>Standings will be available after ${fmt(q.endTime.toMillis())}.</p><button class="btn" id="h">Home</button></div>`); $('#h').onclick = studentHome;
+      await setDoc(doc(db, 'quizzes', q.id, 'submissions', user.uid), { uid: user.uid, name: profile.name || '', roll: profile.roll, answers: qs.map((_, i) => S.ans[i] ?? -1), timeTaken: Math.min(Date.now(), e) - S.t0, submittedAt: serverTimestamp() });
+    } catch (err) { done = false; toast(errText(err)); show(`<div class="card narrow center"><h2>Couldn't submit</h2><button class="btn" id="r">Retry</button></div>`); return $('#r').onclick = finish; }
+    localStorage.removeItem(k);
+    show(`<div class="card narrow center"><div class="hero">✅</div><h2>Submitted!</h2><p>Standings will be available after ${fmt(e)}.</p><button class="btn" id="h">Home</button></div>`); $('#h').onclick = studentHome;
   };
-  const tick = () => { const l = deadline - Date.now(); $('#tm').textContent = '⏱ ' + clock(l); if (l <= 0) submit(); };
-  tick(); timer = setInterval(tick, 500); window.onbeforeunload = () => true;
-  $('#qf').onsubmit = e => { e.preventDefault(); if (confirm('Submit your answers?')) submit(); };
-  root.querySelectorAll('.clr').forEach(a => a.onclick = ev => { ev.preventDefault(); root.querySelectorAll(`input[name=q${a.dataset.i}]`).forEach(r => r.checked = false); });
+  const next = () => { S.idx++; S.qEnd = Date.now() + T; save(); S.idx >= n ? finish() : render(); };
+  const render = () => {
+    const i = ord[S.idx], x = qs[i];
+    show(`<div class="row"><span class="chip">Question ${S.idx + 1} / ${n}</span><span class="timer" id="tm"></span></div><div class="prog"><i style="width:${S.idx / n * 100}%"></i></div>
+    <div class="card q"><h3>${esc(x.text)}</h3><span class="muted">${x.marks} mark${x.marks == 1 ? '' : 's'}</span>
+    ${x.options.map((o, j) => `<button class="opt ${S.ans[i] === j ? 'sel' : ''}" data-j="${j}"><b>${'ABCD'[j]}</b><span>${esc(o)}</span></button>`).join('')}
+    <div class="row"><button class="btn ghost" id="clr">Clear</button><button class="btn" id="nx">${S.idx + 1 === n ? 'Submit ✓' : 'Next →'}</button></div></div>`);
+    const paint = () => root.querySelectorAll('.opt').forEach(b => b.classList.toggle('sel', S.ans[i] === +b.dataset.j));
+    root.querySelectorAll('.opt').forEach(b => b.onclick = () => { S.ans[i] = +b.dataset.j; save(); paint(); });
+    $('#clr').onclick = () => { delete S.ans[i]; save(); paint(); };
+    $('#nx').onclick = () => { if (S.idx + 1 < n || confirm('Submit your quiz?')) next(); };
+    const tick = () => { const l = S.qEnd - Date.now(); $('#tm').textContent = '⏱ ' + Math.max(0, Math.ceil(l / 1000)) + 's'; $('#tm').classList.toggle('low', l < 10000); if (Date.now() >= e) finish(); else if (l <= 0) next(); };
+    tick(); timer = setInterval(tick, 300); window.onbeforeunload = () => true;
+  };
+  S.idx >= n ? finish() : (save(), render());
 });
 
-/* ---------- Standings (score desc, then least time) ---------- */
+/* ---------- Standings (score desc, then least time; roll only) ---------- */
 const standings = safe(async (q, back) => {
   const c = n => getDoc(doc(db, 'quizzes', q.id, 'content', n));
   const [qs, ks, subs] = await Promise.all([c('questions'), c('keys'), getDocs(collection(db, 'quizzes', q.id, 'submissions'))]);
@@ -105,8 +125,10 @@ const standings = safe(async (q, back) => {
     return { ...s, sc: Math.round(sc * 100) / 100, ok, bad };
   }).sort((a, b) => b.sc - a.sc || a.timeTaken - b.timeTaken);
   rows.forEach((r, i) => r.rank = i && r.sc === rows[i-1].sc && r.timeTaken === rows[i-1].timeTaken ? rows[i-1].rank : i + 1);
-  const total = L.reduce((a, x) => a + x.marks, 0);
-  show(`<div class="row"><h2>🏆 ${esc(q.title)} — Standings</h2><button class="btn ghost" id="b">Back</button></div><div class="card tw"><p class="muted">Total marks: ${total} · Ranked by score, then least time</p>${rows.length ? `<table><tr><th>#</th><th>Student</th><th>Score</th><th>Right</th><th>Wrong</th><th>Time</th></tr>${rows.map(r => `<tr class="${r.uid === user.uid ? 'me' : ''}"><td>${r.rank}</td><td>${esc(r.username)}${r.uid === user.uid ? ' (you)' : ''}</td><td class="good">${r.sc}</td><td>${r.ok}</td><td>${r.bad}</td><td>${clock(r.timeTaken / 1000)}</td></tr>`).join('')}</table>` : '<p>No submissions.</p>'}</div>`);
+  const total = L.reduce((a, x) => a + x.marks, 0), medal = r => ['🥇', '🥈', '🥉'][r - 1] || r;
+  show(`<div class="row"><h2>🏆 ${esc(q.title)}</h2><button class="btn ghost" id="b">← Back</button></div><p class="muted">Total marks: ${total} · Ranked by score, then least time</p>
+  ${rows.length ? `<div class="pod">${rows.slice(0, 3).map(r => `<div><span class="m">${medal(r.rank)}</span><b>${esc(r.roll)}</b><span class="good">${r.sc}</span></div>`).join('')}</div>
+  <div class="card tw"><table><tr><th>Rank</th><th>Roll</th><th>Score</th><th>Right</th><th>Wrong</th><th>Time</th></tr>${rows.map(r => `<tr class="${r.uid === user.uid ? 'me' : ''}"><td>${medal(r.rank)}</td><td>${esc(r.roll)}${r.uid === user.uid ? ' (you)' : ''}</td><td class="good">${r.sc}</td><td>${r.ok}</td><td>${r.bad}</td><td>${clock(r.timeTaken / 1000)}</td></tr>`).join('')}</table></div>` : '<div class="card center">No submissions.</div>'}`);
   $('#b').onclick = back;
 });
 
@@ -114,7 +136,7 @@ const standings = safe(async (q, back) => {
 const status = q => { const n = Date.now(); return n < q.startTime.toMillis() ? ['Upcoming', 'up'] : n < q.endTime.toMillis() ? ['Live', 'live'] : ['Ended', 'end']; };
 const dashboard = safe(async () => {
   const qz = (await getDocs(query(collection(db, 'quizzes'), orderBy('createdAt', 'desc')))).docs.map(d => ({ id: d.id, ...d.data() }));
-  show(`<div class="row"><h2>Your quizzes</h2><button class="btn" id="new">+ New quiz</button></div>${qz.length ? '<div class="grid">' + qz.map(q => { const [t, c] = status(q); return `<div class="card"><div class="row"><b>${esc(q.title)}</b><span class="tag ${c}">${t}</span></div><p>Code: <span class="code">${q.code}</span></p><p class="muted">${fmt(q.startTime.toMillis())} → ${fmt(q.endTime.toMillis())}<br>${q.negative ? `−${q.penalty} per wrong answer` : 'No negative marking'}</p><div class="row"><button class="btn sm" data-a="q" data-id="${q.id}">Questions</button><button class="btn sm ghost" data-a="s" data-id="${q.id}">Standings</button><button class="btn sm red" data-a="d" data-id="${q.id}">Delete</button></div></div>`; }).join('') + '</div>' : '<p class="muted">No quizzes yet.</p>'}`);
+  show(`<div class="row"><h2>Your quizzes</h2><button class="btn" id="new">+ New quiz</button></div>${qz.length ? '<div class="grid">' + qz.map(q => { const [t, c] = status(q); return `<div class="card"><div class="row"><b>${esc(q.title)}</b><span class="tag ${c}">${t}</span></div><p>Code: <span class="code">${q.code}</span></p><p class="muted">${fmt(q.startTime.toMillis())} → ${fmt(q.endTime.toMillis())}<br>⏱ ${q.qTime || 45}s/question · ${q.negative ? `−${q.penalty} per wrong` : 'no negative marking'}</p><div class="row"><button class="btn sm" data-a="q" data-id="${q.id}">Questions</button><button class="btn sm ghost" data-a="s" data-id="${q.id}">Standings</button><button class="btn sm red" data-a="d" data-id="${q.id}">Delete</button></div></div>`; }).join('') + '</div>' : '<div class="card center muted">No quizzes yet.</div>'}`);
   $('#new').onclick = newQuiz;
   root.querySelectorAll('[data-a]').forEach(b => b.onclick = safe(async () => {
     const q = qz.find(x => x.id === b.dataset.id), a = b.dataset.a;
@@ -129,7 +151,7 @@ const dashboard = safe(async () => {
 function newQuiz() {
   show(`<div class="card narrow"><h2>New quiz</h2><form id="f"><label>Title<input name="title" required></label>
   <label>Start time<input type="datetime-local" name="start" required></label><label>End time<input type="datetime-local" name="end" required></label>
-  <label>Time limit per student (minutes, optional)<input type="number" name="duration" min="1"></label>
+  <label>Time per question (seconds)<input type="number" name="qTime" min="10" max="600" value="45" required></label>
   <label class="chk"><input type="checkbox" name="negative" id="neg"> Reduce marks for wrong answers</label>
   <label id="pw" hidden>Marks deducted per wrong answer<input type="number" name="penalty" step="0.05" min="0" value="0.25"></label>
   <button class="btn">Create &amp; add questions</button> <button type="button" class="btn ghost" id="c">Cancel</button></form></div>`);
@@ -139,7 +161,7 @@ function newQuiz() {
     if (en <= s) return toast('End time must be after start time');
     let code; do { code = Array.from({ length: 6 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random() * 32 | 0]).join(''); }
     while (!(await getDocs(query(collection(db, 'quizzes'), where('code', '==', code)))).empty);
-    const q = { title: d.title.trim(), code, startTime: Timestamp.fromDate(s), endTime: Timestamp.fromDate(en), duration: d.duration ? +d.duration : 0, negative: !!d.negative, penalty: d.negative ? +d.penalty : 0, createdAt: serverTimestamp(), createdBy: user.uid };
+    const q = { title: d.title.trim(), code, startTime: Timestamp.fromDate(s), endTime: Timestamp.fromDate(en), qTime: +d.qTime, negative: !!d.negative, penalty: d.negative ? +d.penalty : 0, createdAt: serverTimestamp(), createdBy: user.uid };
     const r = await addDoc(collection(db, 'quizzes'), q); editQuestions({ id: r.id, ...q });
   });
 }
@@ -147,7 +169,7 @@ const editQuestions = safe(async q => {
   const base = n => doc(db, 'quizzes', q.id, 'content', n);
   const L = (await getDoc(base('questions'))).data()?.list || [], K = (await getDoc(base('keys'))).data()?.answers || [];
   const save = safe(async () => { await setDoc(base('questions'), { list: L }); await setDoc(base('keys'), { answers: K }); editQuestions(q); });
-  show(`<div class="row"><h2>${esc(q.title)}</h2><button class="btn ghost" id="b">← Dashboard</button></div><p>Quiz code: <span class="code">${q.code}</span> · ${L.length} question(s)</p>
+  show(`<div class="row"><h2>${esc(q.title)}</h2><button class="btn ghost" id="b">← Dashboard</button></div><p>Quiz code: <span class="code">${q.code}</span> · ${L.length} question(s) · ⏱ ${q.qTime || 45}s each</p>
   <div class="card"><h3>Add question</h3><form id="f"><label>Question<textarea name="text" rows="2" required></textarea></label>
   ${'ABCD'.split('').map((l, i) => `<label>Option ${l}<input name="o${i}" required></label>`).join('')}
   <label>Correct answer<select name="ans"><option value="0">A</option><option value="1">B</option><option value="2">C</option><option value="3">D</option></select></label>
