@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, getDoc, setDoc, addDoc, deleteDoc, collection, query, where, orderBy, getDocs, Timestamp, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, doc, getDoc, setDoc, addDoc, deleteDoc, collection, query, where, orderBy, getDocs, updateDoc, Timestamp, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
 const auth = getAuth(initializeApp(firebaseConfig)), db = getFirestore();
@@ -88,11 +88,12 @@ const startQuiz = safe(async q => {
   const T = (q.qTime || 45) * 1000, e = q.endTime.toMillis(), k = `st_${q.id}_${user.uid}`, ord = order(n, user.uid + q.id);
   let S = JSON.parse(localStorage.getItem(k) || 'null') || { idx: 0, t0: Date.now(), qEnd: Date.now() + T, ans: {} }, done = false;
   const save = () => localStorage.setItem(k, JSON.stringify(S));
+  S.times = S.times || {};
   while (S.idx < n && Date.now() >= S.qEnd) { S.idx++; S.qEnd += T; }   // time passed while away
   const finish = async () => {
     if (done) return; done = true; clearInterval(timer); window.onbeforeunload = null;
     try {
-      await setDoc(doc(db, 'quizzes', q.id, 'submissions', user.uid), { uid: user.uid, name: profile.name || '', roll: profile.roll, answers: qs.map((_, i) => S.ans[i] ?? -1), timeTaken: Math.min(Date.now(), e) - S.t0, submittedAt: serverTimestamp() });
+      await setDoc(doc(db, 'quizzes', q.id, 'submissions', user.uid), { uid: user.uid, name: profile.name || '', roll: profile.roll, answers: qs.map((_, i) => S.ans[i] ?? -1), times: qs.map((_, i) => S.times[i] ?? 0), timeTaken: Math.min(Date.now(), e) - S.t0, submittedAt: serverTimestamp() });
     } catch (err) { done = false; toast(errText(err)); show(`<div class="card narrow center"><h2>Couldn't submit</h2><button class="btn" id="r">Retry</button></div>`); return $('#r').onclick = finish; }
     localStorage.removeItem(k);
     show(`<div class="card narrow center"><div class="hero">✅</div><h2>Submitted!</h2><p>Standings will be available after ${fmt(e)}.</p><button class="btn" id="h">Home</button></div>`); $('#h').onclick = studentHome;
@@ -105,8 +106,8 @@ const startQuiz = safe(async q => {
     ${x.options.map((o, j) => `<button class="opt ${S.ans[i] === j ? 'sel' : ''}" data-j="${j}"><b>${'ABCD'[j]}</b><span>${esc(o)}</span></button>`).join('')}
     <div class="row"><button class="btn ghost" id="clr">Clear</button><button class="btn" id="nx">${S.idx + 1 === n ? 'Submit ✓' : 'Next →'}</button></div></div>`);
     const paint = () => root.querySelectorAll('.opt').forEach(b => b.classList.toggle('sel', S.ans[i] === +b.dataset.j));
-    root.querySelectorAll('.opt').forEach(b => b.onclick = () => { S.ans[i] = +b.dataset.j; save(); paint(); });
-    $('#clr').onclick = () => { delete S.ans[i]; save(); paint(); };
+    root.querySelectorAll('.opt').forEach(b => b.onclick = () => { S.ans[i] = +b.dataset.j; S.times[i] = Math.min(T, Date.now() - (S.qEnd - T)); save(); paint(); });
+    $('#clr').onclick = () => { delete S.ans[i]; delete S.times[i]; save(); paint(); };
     $('#nx').onclick = () => { if (S.idx + 1 < n || confirm('Submit your quiz?')) next(); };
     const tick = () => { const l = S.qEnd - Date.now(); $('#tm').textContent = '⏱ ' + Math.max(0, Math.ceil(l / 1000)) + 's'; $('#tm').classList.toggle('low', l < 10000); if (Date.now() >= e) finish(); else if (l <= 0) next(); };
     tick(); timer = setInterval(tick, 300); window.onbeforeunload = () => true;
@@ -114,21 +115,30 @@ const startQuiz = safe(async q => {
   S.idx >= n ? finish() : (save(), render());
 });
 
-/* ---------- Standings (score desc, then least time; roll only) ---------- */
+/* ---------- Standings: Codeforces style (score desc, then penalty asc) ---------- */
+const mmss = ms => { const s = Math.round(ms / 1000); return (s / 60 | 0) + ':' + String(s % 60).padStart(2, '0'); };
+const loc = ms => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 const standings = safe(async (q, back) => {
   const c = n => getDoc(doc(db, 'quizzes', q.id, 'content', n));
   const [qs, ks, subs] = await Promise.all([c('questions'), c('keys'), getDocs(collection(db, 'quizzes', q.id, 'submissions'))]);
   const L = qs.data()?.list || [], K = ks.data()?.answers || [];
   const rows = subs.docs.map(d => d.data()).map(s => {
-    let sc = 0, ok = 0, bad = 0;
-    L.forEach((x, i) => { const a = s.answers[i]; if (a == null || a < 0) return; if (a === K[i]) { sc += x.marks; ok++; } else { bad++; if (q.negative) sc -= q.penalty; } });
-    return { ...s, sc: Math.round(sc * 100) / 100, ok, bad };
-  }).sort((a, b) => b.sc - a.sc || a.timeTaken - b.timeTaken);
-  rows.forEach((r, i) => r.rank = i && r.sc === rows[i-1].sc && r.timeTaken === rows[i-1].timeTaken ? rows[i-1].rank : i + 1);
-  const total = L.reduce((a, x) => a + x.marks, 0), medal = r => ['🥇', '🥈', '🥉'][r - 1] || r;
-  show(`<div class="row"><h2>🏆 ${esc(q.title)}</h2><button class="btn ghost" id="b">← Back</button></div><p class="muted">Total marks: ${total} · Ranked by score, then least time</p>
-  ${rows.length ? `<div class="pod">${rows.slice(0, 3).map(r => `<div><span class="m">${medal(r.rank)}</span><b>${esc(r.roll)}</b><span class="good">${r.sc}</span></div>`).join('')}</div>
-  <div class="card tw"><table><tr><th>Rank</th><th>Roll</th><th>Score</th><th>Right</th><th>Wrong</th><th>Time</th></tr>${rows.map(r => `<tr class="${r.uid === user.uid ? 'me' : ''}"><td>${medal(r.rank)}</td><td>${esc(r.roll)}${r.uid === user.uid ? ' (you)' : ''}</td><td class="good">${r.sc}</td><td>${r.ok}</td><td>${r.bad}</td><td>${clock(r.timeTaken / 1000)}</td></tr>`).join('')}</table></div>` : '<div class="card center">No submissions.</div>'}`);
+    let sc = 0, pen = 0;
+    const cells = L.map((x, i) => {
+      const a = s.answers[i], t = s.times?.[i] || 0;
+      if (a == null || a < 0) return { st: 'n' };
+      if (a === K[i]) { sc += x.marks; pen += t; return { st: 'ok', t }; }
+      if (q.negative) sc -= q.penalty; return { st: 'bad' };
+    });
+    return { ...s, sc: Math.round(sc * 100) / 100, pen: s.times ? pen : s.timeTaken, cells };
+  }).sort((a, b) => b.sc - a.sc || a.pen - b.pen);
+  rows.forEach((r, i) => r.rank = i && r.sc === rows[i-1].sc && r.pen === rows[i-1].pen ? rows[i-1].rank : i + 1);
+  const total = L.reduce((a, x) => a + x.marks, 0);
+  const cell = x => x.st === 'ok' ? `<td class="ok">✓<small>${x.t ? mmss(x.t) : ''}</small></td>` : x.st === 'bad' ? `<td class="no">✗${q.negative ? `<small>−${q.penalty}</small>` : ''}</td>` : '<td class="na">–</td>';
+  show(`<div class="row"><h2>🏆 ${esc(q.title)}</h2><button class="btn ghost" id="b">← Back</button></div><p class="muted">Total marks: ${total} · Ranked by score, then penalty (total time of correct answers, mm:ss)</p>
+  ${rows.length ? `<div class="card tw"><table class="cf"><tr><th>#</th><th>Roll</th><th>Score<small>penalty</small></th>${L.map((x, i) => `<th>Q${i + 1}<small>${x.marks}</small></th>`).join('')}</tr>
+  ${rows.map(r => `<tr class="${r.uid === user.uid ? 'me' : ''}"><td>${r.rank}</td><td>${esc(r.roll)}${r.uid === user.uid ? ' (you)' : ''}</td><td><b>${r.sc}</b><small>${mmss(r.pen)}</small></td>${r.cells.map(cell).join('')}</tr>`).join('')}
+  <tr class="foot"><td colspan="3">Correct</td>${L.map((_, i) => `<td>${rows.filter(r => r.cells[i].st === 'ok').length}/${rows.length}</td>`).join('')}</tr></table></div>` : '<div class="card center">No submissions.</div>'}`);
   $('#b').onclick = back;
 });
 
@@ -136,11 +146,11 @@ const standings = safe(async (q, back) => {
 const status = q => { const n = Date.now(); return n < q.startTime.toMillis() ? ['Upcoming', 'up'] : n < q.endTime.toMillis() ? ['Live', 'live'] : ['Ended', 'end']; };
 const dashboard = safe(async () => {
   const qz = (await getDocs(query(collection(db, 'quizzes'), orderBy('createdAt', 'desc')))).docs.map(d => ({ id: d.id, ...d.data() }));
-  show(`<div class="row"><h2>Your quizzes</h2><button class="btn" id="new">+ New quiz</button></div>${qz.length ? '<div class="grid">' + qz.map(q => { const [t, c] = status(q); return `<div class="card"><div class="row"><b>${esc(q.title)}</b><span class="tag ${c}">${t}</span></div><p>Code: <span class="code">${q.code}</span></p><p class="muted">${fmt(q.startTime.toMillis())} → ${fmt(q.endTime.toMillis())}<br>⏱ ${q.qTime || 45}s/question · ${q.negative ? `−${q.penalty} per wrong` : 'no negative marking'}</p><div class="row"><button class="btn sm" data-a="q" data-id="${q.id}">Questions</button><button class="btn sm ghost" data-a="s" data-id="${q.id}">Standings</button><button class="btn sm red" data-a="d" data-id="${q.id}">Delete</button></div></div>`; }).join('') + '</div>' : '<div class="card center muted">No quizzes yet.</div>'}`);
-  $('#new').onclick = newQuiz;
+  show(`<div class="row"><h2>Your quizzes</h2><button class="btn" id="new">+ New quiz</button></div>${qz.length ? '<div class="grid">' + qz.map(q => { const [t, c] = status(q); return `<div class="card"><div class="row"><b>${esc(q.title)}</b><span class="tag ${c}">${t}</span></div><p>Code: <span class="code">${q.code}</span></p><p class="muted">${fmt(q.startTime.toMillis())} → ${fmt(q.endTime.toMillis())}<br>⏱ ${q.qTime || 45}s/question · ${q.negative ? `−${q.penalty} per wrong` : 'no negative marking'}</p><div class="row" style="justify-content:flex-start"><button class="btn sm" data-a="q" data-id="${q.id}">Questions</button><button class="btn sm ghost" data-a="e" data-id="${q.id}">Edit</button><button class="btn sm ghost" data-a="s" data-id="${q.id}">Standings</button>${c === 'end' ? `<button class="btn sm ghost" data-a="r" data-id="${q.id}">Reuse</button>` : ''}<button class="btn sm red" data-a="d" data-id="${q.id}">Delete</button></div></div>`; }).join('') + '</div>' : '<div class="card center muted">No quizzes yet.</div>'}`);
+  $('#new').onclick = () => newQuiz(qz);
   root.querySelectorAll('[data-a]').forEach(b => b.onclick = safe(async () => {
     const q = qz.find(x => x.id === b.dataset.id), a = b.dataset.a;
-    if (a === 'q') editQuestions(q); else if (a === 's') standings(q, dashboard);
+    if (a === 'q') editQuestions(q); else if (a === 'e') editQuiz(q); else if (a === 's') standings(q, dashboard); else if (a === 'r') newQuiz(qz, q.id);
     else if (confirm('Delete this quiz and all submissions?')) {
       for (const d of (await getDocs(collection(db, 'quizzes', q.id, 'submissions'))).docs) await deleteDoc(d.ref);
       for (const n of ['questions', 'keys']) await deleteDoc(doc(db, 'quizzes', q.id, 'content', n));
@@ -148,34 +158,50 @@ const dashboard = safe(async () => {
     }
   }));
 });
-function newQuiz() {
-  show(`<div class="card narrow"><h2>New quiz</h2><form id="f"><label>Title<input name="title" required></label>
-  <label>Start time<input type="datetime-local" name="start" required></label><label>End time<input type="datetime-local" name="end" required></label>
-  <label>Time per question (seconds)<input type="number" name="qTime" min="10" max="600" value="45" required></label>
-  <label class="chk"><input type="checkbox" name="negative" id="neg"> Reduce marks for wrong answers</label>
-  <label id="pw" hidden>Marks deducted per wrong answer<input type="number" name="penalty" step="0.05" min="0" value="0.25"></label>
-  <button class="btn">Create &amp; add questions</button> <button type="button" class="btn ghost" id="c">Cancel</button></form></div>`);
-  $('#neg').onchange = e => $('#pw').hidden = !e.target.checked; $('#c').onclick = dashboard;
-  $('#f').onsubmit = safe(async e => {
-    e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)), s = new Date(d.start), en = new Date(d.end);
-    if (en <= s) return toast('End time must be after start time');
+const fields = v => `<label>Title<input name="title" required value="${esc(v.title || '')}"></label>
+  <label>Start time<input type="datetime-local" name="start" required value="${v.startTime ? loc(v.startTime.toMillis()) : ''}"></label>
+  <label>End time<input type="datetime-local" name="end" required value="${v.endTime ? loc(v.endTime.toMillis()) : ''}"></label>
+  <label>Time per question (seconds)<input type="number" name="qTime" min="10" max="600" value="${v.qTime || 45}" required></label>
+  <label class="chk"><input type="checkbox" name="negative" id="neg" ${v.negative ? 'checked' : ''}> Reduce marks for wrong answers</label>
+  <label id="pw" ${v.negative ? '' : 'hidden'}>Marks deducted per wrong answer<input type="number" name="penalty" step="0.05" min="0" value="${v.penalty || 0.25}"></label>`;
+const parseQ = d => { const s = new Date(d.start), e = new Date(d.end); if (e <= s) { toast('End time must be after start time'); return null; } return { title: d.title.trim(), startTime: Timestamp.fromDate(s), endTime: Timestamp.fromDate(e), qTime: +d.qTime, negative: !!d.negative, penalty: d.negative ? +d.penalty : 0 }; };
+const bindNeg = () => $('#neg').onchange = e => $('#pw').hidden = !e.target.checked;
+function newQuiz(qz, pre) {
+  const ended = qz.filter(q => status(q)[1] === 'end');
+  show(`<div class="card narrow"><h2>New quiz</h2><form id="f"><label>Copy questions from a previous ended quiz (optional)<select id="src"><option value="">— Start empty —</option>${ended.map(q => `<option value="${q.id}">${esc(q.title)} (${fmt(q.endTime.toMillis())})</option>`).join('')}</select></label>
+  ${fields({})}<button class="btn">Create &amp; add questions</button> <button type="button" class="btn ghost" id="c">Cancel</button></form></div>`);
+  bindNeg(); $('#c').onclick = dashboard;
+  const f = $('#f');
+  $('#src').onchange = e => { const s = ended.find(x => x.id === e.target.value); if (!s) return; f.elements.title.value = s.title + ' (copy)'; f.elements.qTime.value = s.qTime || 45; f.elements.negative.checked = !!s.negative; f.elements.penalty.value = s.penalty || 0.25; $('#pw').hidden = !s.negative; };
+  if (pre) { $('#src').value = pre; $('#src').onchange({ target: { value: pre } }); }
+  f.onsubmit = safe(async e => {
+    e.preventDefault(); const v = parseQ(Object.fromEntries(new FormData(f))); if (!v) return;
     let code; do { code = Array.from({ length: 6 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random() * 32 | 0]).join(''); }
     while (!(await getDocs(query(collection(db, 'quizzes'), where('code', '==', code)))).empty);
-    const q = { title: d.title.trim(), code, startTime: Timestamp.fromDate(s), endTime: Timestamp.fromDate(en), qTime: +d.qTime, negative: !!d.negative, penalty: d.negative ? +d.penalty : 0, createdAt: serverTimestamp(), createdBy: user.uid };
-    const r = await addDoc(collection(db, 'quizzes'), q); editQuestions({ id: r.id, ...q });
+    const q = { ...v, code, createdAt: serverTimestamp(), createdBy: user.uid }, r = await addDoc(collection(db, 'quizzes'), q), src = $('#src').value;
+    if (src) for (const n of ['questions', 'keys']) { const s = await getDoc(doc(db, 'quizzes', src, 'content', n)); if (s.exists()) await setDoc(doc(db, 'quizzes', r.id, 'content', n), s.data()); }
+    editQuestions({ id: r.id, ...q });
   });
 }
-const editQuestions = safe(async q => {
-  const base = n => doc(db, 'quizzes', q.id, 'content', n);
+function editQuiz(q) {
+  show(`<div class="card narrow"><h2>Edit quiz</h2><p class="muted">Code: <span class="code">${q.code}</span></p><form id="f">${fields(q)}<button class="btn">Save changes</button> <button type="button" class="btn ghost" id="c">Cancel</button></form></div>`);
+  bindNeg(); $('#c').onclick = dashboard;
+  $('#f').onsubmit = safe(async e => { e.preventDefault(); const v = parseQ(Object.fromEntries(new FormData(e.target))); if (!v) return; await updateDoc(doc(db, 'quizzes', q.id), v); toast('Saved'); dashboard(); });
+}
+const editQuestions = safe(async (q, ei = null) => {
+  const base = n => doc(db, 'quizzes', q.id, 'content', n), ed = ei !== null;
   const L = (await getDoc(base('questions'))).data()?.list || [], K = (await getDoc(base('keys'))).data()?.answers || [];
+  const x = ed ? L[ei] : { text: '', options: ['', '', '', ''], marks: 1 }, ka = ed ? K[ei] : 0;
   const save = safe(async () => { await setDoc(base('questions'), { list: L }); await setDoc(base('keys'), { answers: K }); editQuestions(q); });
   show(`<div class="row"><h2>${esc(q.title)}</h2><button class="btn ghost" id="b">← Dashboard</button></div><p>Quiz code: <span class="code">${q.code}</span> · ${L.length} question(s) · ⏱ ${q.qTime || 45}s each</p>
-  <div class="card"><h3>Add question</h3><form id="f"><label>Question<textarea name="text" rows="2" required></textarea></label>
-  ${'ABCD'.split('').map((l, i) => `<label>Option ${l}<input name="o${i}" required></label>`).join('')}
-  <label>Correct answer<select name="ans"><option value="0">A</option><option value="1">B</option><option value="2">C</option><option value="3">D</option></select></label>
-  <label>Marks<input type="number" name="marks" value="1" min="0" step="0.5" required></label><button class="btn">Add question</button></form></div>
-  ${L.map((x, i) => `<div class="card"><p><b>${i + 1}.</b> ${esc(x.text)} <small class="muted">(${x.marks} marks)</small></p>${x.options.map((o, j) => `<div class="${j === K[i] ? 'good' : ''}">${'ABCD'[j]}. ${esc(o)}${j === K[i] ? ' ✓' : ''}</div>`).join('')}<br><button class="btn sm red" data-del="${i}">Delete</button></div>`).join('')}`);
-  $('#b').onclick = dashboard;
-  $('#f').onsubmit = e => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); L.push({ text: d.text.trim(), options: [0, 1, 2, 3].map(i => d['o' + i].trim()), marks: +d.marks }); K.push(+d.ans); save(); };
+  ${Date.now() >= q.startTime.toMillis() ? '<p class="muted">⚠ This quiz has started — changing questions or answers changes the scores.</p>' : ''}
+  <div class="card"><h3>${ed ? 'Edit question ' + (ei + 1) : 'Add question'}</h3><form id="f"><label>Question<textarea name="text" rows="2" required>${esc(x.text)}</textarea></label>
+  ${[0, 1, 2, 3].map(i => `<label>Option ${'ABCD'[i]}<input name="o${i}" required value="${esc(x.options[i])}"></label>`).join('')}
+  <label>Correct answer<select name="ans">${[0, 1, 2, 3].map(i => `<option value="${i}" ${i === ka ? 'selected' : ''}>${'ABCD'[i]}</option>`).join('')}</select></label>
+  <label>Marks<input type="number" name="marks" value="${x.marks}" min="0" step="0.5" required></label><button class="btn">${ed ? 'Save changes' : 'Add question'}</button>${ed ? ' <button type="button" class="btn ghost" id="cx">Cancel</button>' : ''}</form></div>
+  ${L.map((y, i) => `<div class="card"><p><b>${i + 1}.</b> ${esc(y.text)} <small class="muted">(${y.marks} marks)</small></p>${y.options.map((o, j) => `<div class="${j === K[i] ? 'good' : ''}">${'ABCD'[j]}. ${esc(o)}${j === K[i] ? ' ✓' : ''}</div>`).join('')}<br><button class="btn sm ghost" data-ed="${i}">Edit</button> <button class="btn sm red" data-del="${i}">Delete</button></div>`).join('')}`);
+  $('#b').onclick = dashboard; if (ed) $('#cx').onclick = () => editQuestions(q);
+  $('#f').onsubmit = e => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)), item = { text: d.text.trim(), options: [0, 1, 2, 3].map(i => d['o' + i].trim()), marks: +d.marks }; if (ed) { L[ei] = item; K[ei] = +d.ans; } else { L.push(item); K.push(+d.ans); } save(); };
+  root.querySelectorAll('[data-ed]').forEach(b => b.onclick = () => editQuestions(q, +b.dataset.ed));
   root.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { if (confirm('Delete this question?')) { L.splice(+b.dataset.del, 1); K.splice(+b.dataset.del, 1); save(); } });
 });

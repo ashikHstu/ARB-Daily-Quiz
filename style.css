@@ -42,3 +42,10 @@ th{font-size:.8rem;text-transform:uppercase;color:var(--m)}th,td{padding:10px 8p
 #toast{position:fixed;left:50%;bottom:20px;transform:translate(-50%,90px);background:#111827;color:#fff;padding:11px 18px;border-radius:12px;transition:.3s;max-width:90vw;z-index:9}
 #toast.show{transform:translate(-50%,0)}
 @media(max-width:520px){main{padding:12px 10px}.card{padding:15px}.pod b{font-size:.95rem}}
+/* Codeforces-style standings */
+.cf th,.cf td{text-align:center;padding:8px 12px}.cf small{display:block;font-size:.72rem;color:var(--m);font-weight:400}
+.cf td.ok{background:#dcfce7;color:#166534;font-weight:800}.cf td.ok small{color:#15803d}
+.cf td.no{background:#fee2e2;color:#b91c1c;font-weight:800}.cf td.na{color:#b0b5c3}
+.cf th:nth-child(1),.cf td:nth-child(1){position:sticky;left:0;min-width:48px;background:#fff;z-index:1}
+.cf th:nth-child(2),.cf td:nth-child(2){position:sticky;left:48px;background:#fff;z-index:1;text-align:left}
+.cf tr.me td:nth-child(-n+2){background:#fff7d6}.cf .foot td{font-size:.8rem;color:var(--m);background:#fafbff}
