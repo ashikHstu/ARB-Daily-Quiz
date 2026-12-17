@@ -18,14 +18,20 @@ service cloud.firestore {
         && resource.data.role == 'student' && request.resource.data.role == 'student' && okKeys();
       // teacher can edit any student's info, never roles
       allow update: if isTeacher() && request.resource.data.role == resource.data.role && okKeys();
+      allow delete: if isTeacher() && resource.data.role == 'student';
       // quizzes a student has joined (one-click rejoin)
-      match /joined/{qid} { allow read, write: if signedIn() && request.auth.uid == uid; }
+      match /joined/{qid} { allow read, write: if signedIn() && request.auth.uid == uid; allow read, delete: if isTeacher(); }
     }
     match /quizzes/{id} {
       allow read: if signedIn();
       allow write: if isTeacher();
       match /banned/{uid} {
         allow read: if isTeacher() || request.auth.uid == uid;
+        allow write: if isTeacher();
+      }
+      match /participants/{uid} {
+        allow read: if isTeacher() || request.auth.uid == uid;
+        allow create, update: if signedIn() && request.auth.uid == uid && request.resource.data.keys().hasOnly(['name','roll','guest']);
         allow write: if isTeacher();
       }
       match /content/{docId} {
