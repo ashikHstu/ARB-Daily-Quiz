@@ -49,3 +49,10 @@ th{font-size:.8rem;text-transform:uppercase;color:var(--m)}th,td{padding:10px 8p
 .cf th:nth-child(1),.cf td:nth-child(1){position:sticky;left:0;min-width:48px;background:#fff;z-index:1}
 .cf th:nth-child(2),.cf td:nth-child(2){position:sticky;left:48px;background:#fff;z-index:1;text-align:left}
 .cf tr.me td:nth-child(-n+2){background:#fff7d6}.cf .foot td{font-size:.8rem;color:var(--m);background:#fafbff}
+/* v4 polish */
+.logo{display:flex;align-items:center;gap:9px;font-size:1.15rem;letter-spacing:.2px}.logo i{font-style:normal;background:#ffffff2e;border-radius:10px;padding:1px 8px}
+@keyframes in{from{opacity:0;transform:translateY(8px)}}main>*{animation:in .3s ease both}
+.grid .card{transition:.2s}.grid .card:hover{transform:translateY(-3px);box-shadow:0 12px 28px #6366f122}
+.btn:active{transform:scale(.97)}h3{color:var(--t)}main>h3{margin:18px 2px 10px}
+.card.narrow{box-shadow:0 12px 40px #6366f11f}a{color:var(--p);font-weight:600;text-decoration:none}a:hover{text-decoration:underline}
+tr:hover td{background:#fafbff}

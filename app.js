@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signInAnonymously, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, doc, getDoc, setDoc, addDoc, deleteDoc, collection, query, where, orderBy, getDocs, updateDoc, Timestamp, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -9,11 +9,11 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>'
 const fmt = ms => new Date(ms).toLocaleString([], {dateStyle:'medium', timeStyle:'short'});
 const clock = ms => { const s = Math.max(0, Math.ceil(ms/1000)); return [s/3600|0, (s/60|0)%60, s%60].map(n => String(n).padStart(2,'0')).join(':'); };
 const toast = t => { const x = $('#toast'); x.textContent = t; x.classList.add('show'); setTimeout(() => x.classList.remove('show'), 3500); };
-const errText = e => ({'auth/invalid-credential':'Wrong email or password','auth/email-already-in-use':'Email already registered','auth/weak-password':'Password must be at least 6 characters','permission-denied':'Permission denied (check Firestore rules / quiz timing)'}[e.code] || e.message);
+const errText = e => ({'auth/invalid-credential':'Wrong email or password','auth/email-already-in-use':'Email already registered','auth/weak-password':'Password must be at least 6 characters','auth/admin-restricted-operation':'Guest mode is off: enable Anonymous sign-in in Firebase Authentication','permission-denied':'Permission denied (check Firestore rules / quiz timing)'}[e.code] || e.message);
 const safe = fn => async (...a) => { try { return await fn(...a); } catch (e) { console.error(e); toast(errText(e)); } };
 let user = null, profile = null, registering = false, timer = null;
 const show = html => { clearInterval(timer); window.onbeforeunload = null; root.innerHTML = html; window.scrollTo(0, 0); };
-const bar = () => { $('#bar').innerHTML = user ? `<span>👤 ${esc(profile?.name || profile?.username || '')}${profile?.roll ? ' · ' + esc(profile.roll) : ''}${profile?.role === 'teacher' ? ' · Teacher' : ''}</span><button class="btn ghost sm" id="out">Logout</button>` : ''; if (user) $('#out').onclick = () => signOut(auth); };
+const bar = () => { $('#bar').innerHTML = user ? `<span>👤 ${esc(profile?.name || profile?.username || '')}${profile?.roll ? ' · ' + esc(profile.roll) : ''}${profile?.role === 'teacher' ? ' · Teacher' : ''}${profile?.guest ? ' · Guest' : ''}</span><button class="btn ghost sm" id="out">Logout</button>` : ''; if (user) $('#out').onclick = () => signOut(auth); };
 // seeded shuffle: every student gets a different, but stable, question order
 const rng = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return () => { h += 0x6D2B79F5; let t = Math.imul(h ^ h >>> 15, 1 | h); t ^= t + Math.imul(t ^ t >>> 7, 61 | t); return ((t ^ t >>> 14) >>> 0) / 4294967296; }; };
 const order = (n, seed) => { const r = rng(seed), a = [...Array(n).keys()]; for (let i = n - 1; i > 0; i--) { const j = r() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -25,9 +25,9 @@ function authScreen(mode = 'login') {
     ${L ? '' : '<label>Full name<input name="name" required maxlength="60"></label><label>Roll<input name="roll" required maxlength="20"></label>'}
     <label>Email<input name="email" type="email" required></label>
     <label>Password<input name="password" type="password" required minlength="6"></label>
-    <button class="btn w">${L ? 'Login' : 'Register'}</button></form>
+    <button class="btn w">${L ? 'Login' : 'Register'}</button></form><button type="button" class="btn ghost w" id="gs" style="margin-top:10px">🚀 Join as guest</button>
     <p class="muted center">${L ? 'New student? <a href="#" id="sw">Register</a>' : 'Already registered? <a href="#" id="sw">Login</a>'}</p></div>`);
-  $('#sw').onclick = e => { e.preventDefault(); authScreen(L ? 'register' : 'login'); };
+  $('#sw').onclick = e => { e.preventDefault(); authScreen(L ? 'register' : 'login'); }; $('#gs').onclick = guestScreen;
   $('#f').onsubmit = async e => {
     e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)), b = e.target.querySelector('button'); b.disabled = true;
     try {
@@ -58,19 +58,19 @@ const route = safe(async u => {
 onAuthStateChanged(auth, u => { if (!registering) route(u); });
 
 /* ---------- Student ---------- */
-function studentHome() {
-  show(`<div class="card narrow"><div class="hero">🎯</div><h2 class="center">Join a quiz</h2><form id="f"><label>Quiz code<input name="code" required maxlength="10" autocomplete="off" style="text-transform:uppercase;text-align:center;font-size:1.3rem;letter-spacing:3px" placeholder="K7M2QX"></label><button class="btn w">Join</button></form></div>`);
-  $('#f').onsubmit = safe(async e => {
-    e.preventDefault(); const code = new FormData(e.target).get('code').trim().toUpperCase();
-    const r = await getDocs(query(collection(db, 'quizzes'), where('code', '==', code)));
-    if (r.empty) return toast('No quiz found with that code');
-    openQuiz({ id: r.docs[0].id, ...r.docs[0].data() });
-  });
-}
+const studentHome = safe(async () => {
+  const js = await getDocs(collection(db, 'users', user.uid, 'joined'));
+  const qs = (await Promise.all(js.docs.map(async d => { const x = await getDoc(doc(db, 'quizzes', d.id)); return x.exists() ? { id: x.id, ...x.data() } : null; }))).filter(Boolean).sort((a, b) => b.startTime.toMillis() - a.startTime.toMillis());
+  show(`<div class="card narrow"><div class="hero">🎯</div><h2 class="center">Join a quiz</h2><form id="f"><label>Quiz code<input name="code" required maxlength="10" autocomplete="off" style="text-transform:uppercase;text-align:center;font-size:1.3rem;letter-spacing:3px" placeholder="K7M2QX"></label><button class="btn w">Join</button></form></div>
+  ${qs.length ? '<h3>My quizzes</h3><div class="grid">' + qs.map(q => { const [t, c] = status(q); return `<div class="card"><div class="row"><b>${esc(q.title)}</b><span class="tag ${c}">${t}</span></div><p class="muted">${fmt(q.startTime.toMillis())} → ${fmt(q.endTime.toMillis())}</p><button class="btn w sm" data-q="${q.id}">${c === 'end' ? '🏆 View standings' : c === 'live' ? '▶ Open quiz' : 'Open'}</button></div>`; }).join('') + '</div>' : ''}`);
+  $('#f').onsubmit = e => { e.preventDefault(); joinQuiz(new FormData(e.target).get('code').trim().toUpperCase()); };
+  root.querySelectorAll('[data-q]').forEach(b => b.onclick = () => openQuiz(qs.find(x => x.id === b.dataset.q)));
+});
 const info = q => `<h2>${esc(q.title)}</h2><p class="muted">Starts: ${fmt(q.startTime.toMillis())}<br>Ends: ${fmt(q.endTime.toMillis())}<br>⏱ ${q.qTime || 45}s per question · one question at a time<br>${q.negative ? `Negative marking: −${q.penalty} per wrong answer` : 'No negative marking'}</p>`;
 const openQuiz = safe(async q => {
   const s = q.startTime.toMillis(), e = q.endTime.toMillis(), now = Date.now();
   if (now >= e) return standings(q, studentHome);
+  if ((await getDoc(doc(db, 'quizzes', q.id, 'banned', user.uid))).exists()) { show(`<div class="card narrow center"><div class="hero">🚫</div><h2>Access denied</h2><p>The teacher has banned you from this quiz.</p><button class="btn" id="h">Home</button></div>`); return $('#h').onclick = studentHome; }
   const sub = await getDoc(doc(db, 'quizzes', q.id, 'submissions', user.uid));
   if (sub.exists()) { show(`<div class="card narrow center"><div class="hero">✅</div><h2>Already submitted</h2><p>${esc(q.title)} standings will be available after ${fmt(e)}.</p><button class="btn" id="h">Home</button></div>`); return $('#h').onclick = studentHome; }
   if (now < s) {
@@ -136,8 +136,8 @@ const standings = safe(async (q, back) => {
   const total = L.reduce((a, x) => a + x.marks, 0);
   const cell = x => x.st === 'ok' ? `<td class="ok">✓<small>${x.t ? mmss(x.t) : ''}</small></td>` : x.st === 'bad' ? `<td class="no">✗${q.negative ? `<small>−${q.penalty}</small>` : ''}</td>` : '<td class="na">–</td>';
   show(`<div class="row"><h2>🏆 ${esc(q.title)}</h2><button class="btn ghost" id="b">← Back</button></div><p class="muted">Total marks: ${total} · Ranked by score, then penalty (total time of correct answers, mm:ss)</p>
-  ${rows.length ? `<div class="card tw"><table class="cf"><tr><th>#</th><th>Roll</th><th>Score<small>penalty</small></th>${L.map((x, i) => `<th>Q${i + 1}<small>${x.marks}</small></th>`).join('')}</tr>
-  ${rows.map(r => `<tr class="${r.uid === user.uid ? 'me' : ''}"><td>${r.rank}</td><td>${esc(r.roll)}${r.uid === user.uid ? ' (you)' : ''}</td><td><b>${r.sc}</b><small>${mmss(r.pen)}</small></td>${r.cells.map(cell).join('')}</tr>`).join('')}
+  ${rows.length ? `<div class="card tw"><table class="cf"><tr><th>#</th><th>Student</th><th>Score<small>penalty</small></th>${L.map((x, i) => `<th>Q${i + 1}<small>${x.marks}</small></th>`).join('')}</tr>
+  ${rows.map(r => `<tr class="${r.uid === user.uid ? 'me' : ''}"><td>${r.rank}</td><td>${esc(r.name ? r.name + ' (' + r.roll + ')' : r.roll)}${r.uid === user.uid ? ' (you)' : ''}</td><td><b>${r.sc}</b><small>${mmss(r.pen)}</small></td>${r.cells.map(cell).join('')}</tr>`).join('')}
   <tr class="foot"><td colspan="3">Correct</td>${L.map((_, i) => `<td>${rows.filter(r => r.cells[i].st === 'ok').length}/${rows.length}</td>`).join('')}</tr></table></div>` : '<div class="card center">No submissions.</div>'}`);
   $('#b').onclick = back;
 });
@@ -146,8 +146,8 @@ const standings = safe(async (q, back) => {
 const status = q => { const n = Date.now(); return n < q.startTime.toMillis() ? ['Upcoming', 'up'] : n < q.endTime.toMillis() ? ['Live', 'live'] : ['Ended', 'end']; };
 const dashboard = safe(async () => {
   const qz = (await getDocs(query(collection(db, 'quizzes'), orderBy('createdAt', 'desc')))).docs.map(d => ({ id: d.id, ...d.data() }));
-  show(`<div class="row"><h2>Your quizzes</h2><button class="btn" id="new">+ New quiz</button></div>${qz.length ? '<div class="grid">' + qz.map(q => { const [t, c] = status(q); return `<div class="card"><div class="row"><b>${esc(q.title)}</b><span class="tag ${c}">${t}</span></div><p>Code: <span class="code">${q.code}</span></p><p class="muted">${fmt(q.startTime.toMillis())} → ${fmt(q.endTime.toMillis())}<br>⏱ ${q.qTime || 45}s/question · ${q.negative ? `−${q.penalty} per wrong` : 'no negative marking'}</p><div class="row" style="justify-content:flex-start"><button class="btn sm" data-a="q" data-id="${q.id}">Questions</button><button class="btn sm ghost" data-a="e" data-id="${q.id}">Edit</button><button class="btn sm ghost" data-a="s" data-id="${q.id}">Standings</button>${c === 'end' ? `<button class="btn sm ghost" data-a="r" data-id="${q.id}">Reuse</button>` : ''}<button class="btn sm red" data-a="d" data-id="${q.id}">Delete</button></div></div>`; }).join('') + '</div>' : '<div class="card center muted">No quizzes yet.</div>'}`);
-  $('#new').onclick = () => newQuiz(qz);
+  show(`<div class="row"><h2>Your quizzes</h2><div><button class="btn ghost" id="stu">👥 Students</button> <button class="btn" id="new">+ New quiz</button></div></div>${qz.length ? '<div class="grid">' + qz.map(q => { const [t, c] = status(q); return `<div class="card"><div class="row"><b>${esc(q.title)}</b><span class="tag ${c}">${t}</span></div><p>Code: <span class="code">${q.code}</span></p><p class="muted">${fmt(q.startTime.toMillis())} → ${fmt(q.endTime.toMillis())}<br>⏱ ${q.qTime || 45}s/question · ${q.negative ? `−${q.penalty} per wrong` : 'no negative marking'}</p><div class="row" style="justify-content:flex-start"><button class="btn sm" data-a="q" data-id="${q.id}">Questions</button><button class="btn sm ghost" data-a="e" data-id="${q.id}">Edit</button><button class="btn sm ghost" data-a="s" data-id="${q.id}">Standings</button>${c === 'end' ? `<button class="btn sm ghost" data-a="r" data-id="${q.id}">Reuse</button>` : ''}<button class="btn sm red" data-a="d" data-id="${q.id}">Delete</button></div></div>`; }).join('') + '</div>' : '<div class="card center muted">No quizzes yet.</div>'}`);
+  $('#new').onclick = () => newQuiz(qz); $('#stu').onclick = () => studentsPage(qz);
   root.querySelectorAll('[data-a]').forEach(b => b.onclick = safe(async () => {
     const q = qz.find(x => x.id === b.dataset.id), a = b.dataset.a;
     if (a === 'q') editQuestions(q); else if (a === 'e') editQuiz(q); else if (a === 's') standings(q, dashboard); else if (a === 'r') newQuiz(qz, q.id);
@@ -205,3 +205,54 @@ const editQuestions = safe(async (q, ei = null) => {
   root.querySelectorAll('[data-ed]').forEach(b => b.onclick = () => editQuestions(q, +b.dataset.ed));
   root.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { if (confirm('Delete this question?')) { L.splice(+b.dataset.del, 1); K.splice(+b.dataset.del, 1); save(); } });
 });
+
+/* ---------- Guest mode, joining, student management ---------- */
+const joinQuiz = safe(async code => {
+  const r = await getDocs(query(collection(db, 'quizzes'), where('code', '==', code)));
+  if (r.empty) return toast('No quiz found with that code');
+  const q = { id: r.docs[0].id, ...r.docs[0].data() };
+  await setDoc(doc(db, 'users', user.uid, 'joined', q.id), { title: q.title, code: q.code, at: serverTimestamp() });
+  openQuiz(q);
+});
+function guestScreen() {
+  show(`<div class="card narrow"><div class="hero">🚀</div><h2 class="center">Join as guest</h2><p class="muted center">No account needed — just your name, roll and the quiz code.</p><form id="f"><label>Full name<input name="name" required maxlength="60"></label><label>Roll<input name="roll" required maxlength="20"></label><label>Quiz code<input name="code" required maxlength="10" autocomplete="off" style="text-transform:uppercase"></label><button class="btn w">Join quiz</button></form><p class="center"><a href="#" id="bk">← Back to login</a></p></div>`);
+  $('#bk').onclick = e => { e.preventDefault(); authScreen(); };
+  $('#f').onsubmit = async e => {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)), b = e.target.querySelector('button'); b.disabled = true;
+    try {
+      registering = true;
+      const c = await signInAnonymously(auth);
+      profile = { name: d.name.trim(), roll: d.roll.trim(), role: 'student', guest: true };
+      await setDoc(doc(db, 'users', c.user.uid), profile);
+      registering = false; user = c.user; bar();
+      await joinQuiz(d.code.trim().toUpperCase());
+    } catch (err) { toast(errText(err)); } finally { registering = false; b.disabled = false; }
+  };
+}
+const studentsPage = safe(async (qz, qid) => {
+  qid = qid || qz[0]?.id;
+  const us = (await getDocs(query(collection(db, 'users'), where('role', '==', 'student')))).docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.roll || '').localeCompare(b.roll || '', undefined, { numeric: true }));
+  const bans = qid ? new Set((await getDocs(collection(db, 'quizzes', qid, 'banned'))).docs.map(d => d.id)) : new Set();
+  show(`<div class="row"><h2>👥 Students (${us.length})</h2><button class="btn ghost" id="b">← Dashboard</button></div>
+  <div class="card"><label>Exam for bans<select id="qs">${qz.map(q => `<option value="${q.id}" ${q.id === qid ? 'selected' : ''}>${esc(q.title)} (${q.code})</option>`).join('')}</select></label><input id="flt" placeholder="🔍 Search name, roll or email"></div>
+  <div class="card tw"><table><tr><th>Name</th><th>Roll</th><th>Account</th><th></th></tr>${us.map(u => `<tr data-s="${esc(((u.name || '') + ' ' + (u.roll || '') + ' ' + (u.email || '')).toLowerCase())}"><td>${esc(u.name || '')}</td><td>${esc(u.roll || '')}</td><td>${u.guest ? '<span class="tag up">Guest</span>' : esc(u.email || '')}</td><td><button class="btn sm ghost" data-e="${u.id}">Edit</button> ${qid ? `<button class="btn sm ${bans.has(u.id) ? '' : 'red'}" data-b="${u.id}">${bans.has(u.id) ? 'Unban' : 'Ban'}</button>` : ''}</td></tr>`).join('')}</table></div>`);
+  $('#b').onclick = dashboard; $('#qs').onchange = e => studentsPage(qz, e.target.value);
+  $('#flt').oninput = e => root.querySelectorAll('tr[data-s]').forEach(r => r.hidden = !r.dataset.s.includes(e.target.value.toLowerCase()));
+  root.querySelectorAll('[data-e]').forEach(b => b.onclick = () => editStudent(us.find(u => u.id === b.dataset.e), () => studentsPage(qz, qid), qz));
+  root.querySelectorAll('[data-b]').forEach(b => b.onclick = safe(async () => {
+    const id = b.dataset.b, ref = doc(db, 'quizzes', qid, 'banned', id);
+    if (bans.has(id)) await deleteDoc(ref);
+    else { if (!confirm('Ban this student from this exam? Their submission (if any) will be removed.')) return; await setDoc(ref, { at: serverTimestamp() }); await deleteDoc(doc(db, 'quizzes', qid, 'submissions', id)); }
+    studentsPage(qz, qid);
+  }));
+});
+function editStudent(u, back, qz) {
+  show(`<div class="card narrow"><h2>Edit student</h2><p class="muted">${u.guest ? 'Guest account' : esc(u.email || '')}</p><form id="f"><label>Name<input name="name" required value="${esc(u.name || '')}"></label><label>Roll<input name="roll" required value="${esc(u.roll || '')}"></label><button class="btn">Save</button> <button type="button" class="btn ghost" id="c">Cancel</button></form></div>`);
+  $('#c').onclick = back;
+  $('#f').onsubmit = safe(async e => {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)), v = { name: d.name.trim(), roll: d.roll.trim() };
+    await updateDoc(doc(db, 'users', u.id), v);
+    for (const q of qz) { const r = doc(db, 'quizzes', q.id, 'submissions', u.id); if ((await getDoc(r)).exists()) await updateDoc(r, v); }
+    toast('Saved'); back();
+  });
+}
