@@ -1,54 +1,76 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ---------- who is asking ----------
     function signedIn() { return request.auth != null; }
+    function isSelf(uid) { return signedIn() && request.auth.uid == uid; }
     function isTeacher() {
       return signedIn()
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher';
     }
-    function quiz(id) { return get(/databases/$(database)/documents/quizzes/$(id)).data; }
-    function isBanned(id) { return exists(/databases/$(database)/documents/quizzes/$(id)/banned/$(request.auth.uid)); }
-    function okKeys() { return request.resource.data.keys().hasOnly(['name','roll','email','role','guest']); }
-
-    match /users/{uid} {
-      allow read: if signedIn() && (request.auth.uid == uid || isTeacher());
-      allow create: if signedIn() && request.auth.uid == uid && request.resource.data.role == 'student' && okKeys();
-      allow update: if signedIn() && request.auth.uid == uid
-        && resource.data.role == 'student' && request.resource.data.role == 'student' && okKeys();
-      // teacher can edit any student's info, never roles
-      allow update: if isTeacher() && request.resource.data.role == resource.data.role && okKeys();
-      allow delete: if isTeacher() && resource.data.role == 'student';
-      // quizzes a student has joined (one-click rejoin)
-      match /joined/{qid} { allow read, write: if signedIn() && request.auth.uid == uid; allow read, delete: if isTeacher(); }
+    // A teacher has deleted this student. Their login may still exist, but it can't write anything.
+    function isDeleted(uid) { return exists(/databases/$(database)/documents/deletedStudents/$(uid)); }
+    function isBanned(quizId) {
+      return exists(/databases/$(database)/documents/quizzes/$(quizId)/banned/$(request.auth.uid));
     }
-    match /quizzes/{id} {
+    function quiz(quizId) { return get(/databases/$(database)/documents/quizzes/$(quizId)).data; }
+    function hasOnlyProfileFields() {
+      return request.resource.data.keys().hasOnly(['name', 'roll', 'email', 'role', 'guest']);
+    }
+
+    // ---------- people ----------
+    match /users/{uid} {
+      allow read: if isSelf(uid) || isTeacher();
+      // Students write their own profile and can't make themselves a teacher.
+      allow create: if isSelf(uid) && !isDeleted(uid)
+        && request.resource.data.role == 'student' && hasOnlyProfileFields();
+      allow update: if isSelf(uid) && !isDeleted(uid)
+        && resource.data.role == 'student' && request.resource.data.role == 'student' && hasOnlyProfileFields();
+      // Teachers can correct or delete a student, but not change a role or delete a teacher.
+      allow update: if isTeacher() && request.resource.data.role == resource.data.role && hasOnlyProfileFields();
+      allow delete: if isTeacher() && (resource == null || resource.data.role == 'student');
+
+      // The quizzes a student has joined. Teachers read it for the list of participants.
+      match /joined/{quizId} {
+        allow read: if isSelf(uid) || isTeacher();
+        allow create, update: if isSelf(uid) && !isDeleted(uid);
+        allow delete: if isSelf(uid) || isTeacher();
+      }
+    }
+
+    match /deletedStudents/{uid} {
+      allow read: if isSelf(uid) || isTeacher();
+      allow create, update: if isTeacher();
+    }
+
+    // ---------- quizzes ----------
+    match /quizzes/{quizId} {
       allow read: if signedIn();
       allow write: if isTeacher();
+
       match /banned/{uid} {
-        allow read: if isTeacher() || request.auth.uid == uid;
+        allow read: if isSelf(uid) || isTeacher();
         allow write: if isTeacher();
       }
-      match /participants/{uid} {
-        allow read: if isTeacher() || request.auth.uid == uid;
-        allow create, update: if signedIn() && request.auth.uid == uid && request.resource.data.keys().hasOnly(['name','roll','guest']);
-        allow write: if isTeacher();
-      }
-      match /content/{docId} {
+
+      // Students can read the questions once the quiz has started, the right answers once it has ended.
+      match /content/{part} {
         allow write: if isTeacher();
         allow read: if isTeacher()
-          || (docId == 'questions' && request.time >= quiz(id).startTime && !isBanned(id))
-          || (docId == 'keys' && request.time >= quiz(id).endTime);
+          || (signedIn() && part == 'questions' && request.time >= quiz(quizId).startTime && !isBanned(quizId))
+          || (signedIn() && part == 'keys' && request.time >= quiz(quizId).endTime);
       }
+
+      // A student hands in once, while the quiz is open (plus two minutes for slow connections).
       match /submissions/{uid} {
-        allow create: if signedIn() && request.auth.uid == uid
+        allow read: if isSelf(uid) || isTeacher() || (signedIn() && request.time >= quiz(quizId).endTime);
+        allow create: if isSelf(uid) && !isDeleted(uid) && !isBanned(quizId)
           && request.resource.data.uid == uid
-          && request.resource.data.keys().hasOnly(['uid','name','roll','answers','times','timeTaken','submittedAt'])
-          && !isBanned(id)
-          && request.time >= quiz(id).startTime
-          && request.time <= quiz(id).endTime + duration.time(0,2,0,0);
-        allow read: if isTeacher() || request.auth.uid == uid
-          || (signedIn() && request.time >= quiz(id).endTime);
+          && request.resource.data.keys().hasOnly(['uid', 'name', 'roll', 'answers', 'times', 'timeTaken', 'submittedAt'])
+          && request.time >= quiz(quizId).startTime
+          && request.time <= quiz(quizId).endTime + duration.time(0, 2, 0, 0);
         allow update, delete: if isTeacher();
       }
     }

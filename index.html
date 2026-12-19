@@ -1,6 +1,24 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#6366f1"><title>ARB Quiz App</title><link rel="stylesheet" href="style.css"></head>
-<body><header><b class="logo"><i>🎓</i>ARB Quiz App</b><span id="bar"></span></header>
-<main id="app"><p class="muted center">Loading…</p></main><div id="toast"></div>
-<script type="module" src="app.js"></script></body></html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <title>ARB Quiz App</title>
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="preload" href="assets/fonts/atkinson-hyperlegible-next.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/screens.css">
+</head>
+<body>
+  <header id="header" class="header" hidden></header>
+  <main id="app" class="page" tabindex="-1"><p class="loading">Loading…</p></main>
+  <div id="toast" class="toast" role="status"></div>
+  <noscript>This app needs JavaScript. Turn it on in your browser settings and reload the page.</noscript>
+  <script type="module" src="js/main.js"
+    onerror="document.getElementById('app').textContent = 'The app could not load. Check your internet connection, and that firebase-config.js is in the same folder as index.html.'"></script>
+</body>
+</html>

@@ -1,0 +1,65 @@
+/* The look of the whole app, in one place. Change a value here and every page follows,
+   including the downloaded standings.
+
+   The idea is an exam answer sheet. The form is printed in blue, and what people write or mark
+   on it is in ink. Boxes have square corners because you read them; bubbles and buttons are
+   round because you press them. The yellow highlighter marks what matters right now. */
+
+@font-face {
+  font-family: "Atkinson Next";
+  src: url("../assets/fonts/atkinson-hyperlegible-next.woff2") format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Atkinson Mono";
+  src: url("../assets/fonts/atkinson-hyperlegible-mono.woff2") format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+
+  /* Ink: text, chosen answers, main buttons */
+  --ink: #1f2763;
+  --ink-dark: #141a48;
+  --ink-soft: #555c86;
+
+  /* Print: everything that belongs to the form itself */
+  --print: #17699b;
+  --print-mid: #4f9cc4;
+  --print-line: #bfdbe9;
+  --print-wash: #eef7fb;
+  --desk: #e4eff5;
+  --sheet: #ffffff;
+
+  /* Highlighter: live quizzes, the current question, your own row */
+  --marker: #ffe45c;
+  --marker-wash: #fff8d4;
+
+  /* Marking */
+  --right: #13784a;
+  --right-wash: #dcf3e5;
+  --wrong: #c3302a;
+  --wrong-wash: #fde6e3;
+
+  /* Type. The extra names are there for Bangla text. */
+  --font: "Atkinson Next", "Noto Sans Bengali", "Nirmala UI", "Kohinoor Bangla", system-ui, sans-serif;
+  --font-code: "Atkinson Mono", ui-monospace, Consolas, monospace;
+  --text-small: 0.875rem;
+  --text: 1rem;
+  --text-large: 1.1875rem;
+  --text-heading: 1.375rem;
+  --text-title: 2.125rem;
+
+  /* Shape */
+  --round: 999px;
+  --square: 4px;
+  --line: 1.5px solid var(--print-line);
+  --raised: 0 16px 48px rgb(20 26 72 / 0.24);
+
+  --page-width: 70rem;
+  --reading-width: 45rem;
+}
